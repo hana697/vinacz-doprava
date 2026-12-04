@@ -209,6 +209,10 @@ tbody td { padding: 9px 12px; vertical-align: middle; }
 .firm-city { font-size: 11px; color: var(--muted); margin-top: 1px; }
 .mono      { font-family: 'DM Mono', monospace; }
 .fw        { font-weight: 700; }
+.exp-badge { display: inline-block; margin-top: 4px; padding: 2px 7px; border-radius: 10px; font-size: 10px; font-weight: 900; white-space: nowrap; }
+.exp-ne  { background: #fef2f2; border: 1.5px solid #fecaca; color: #dc2626; }
+.exp-ano { background: #eaf3de; border: 1.5px solid #c2d9bb; color: #3d6b4f; }
+.exp-select { display: block; margin-top: 4px; padding: 3px 4px; border-radius: 7px; font-family: 'Lato', sans-serif; font-size: 11px; font-weight: 900; cursor: pointer; }
 .note-pill { display: inline-block; max-width: 108px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--text2); cursor: help; }
 
 /* Čísla objednávek — v tabulce pod sebou, aby dlouhé číslo neroztahovalo sloupec */
@@ -567,6 +571,13 @@ thead th.cisla-cell { letter-spacing: 0.3px; font-size: 9px; }
             </div>
 
             <div class="form-divider">📝 Doplňující informace</div>
+            <div class="form-group form-full">
+              <label>Expedice</label>
+              <select id="f-expedice">
+                <option value="neexpedovat">⏸ Zatím neexpedovat</option>
+                <option value="pripraveno">✓ Připraveno k expedici</option>
+              </select>
+            </div>
             <div class="form-group form-full">
               <label>Poznámka</label>
               <textarea id="f-poznamka" placeholder="Telefonní číslo, speciální požadavky..."></textarea>
@@ -1093,6 +1104,14 @@ thead th.cisla-cell { letter-spacing: 0.3px; font-size: 9px; }
         <input type="number" id="eo-palet" min="0" style="width:100%;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;font-family:'Lato',sans-serif;font-size:14px;background:var(--bg);text-align:right">
       </div>
       <div>
+        <div style="font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin-bottom:5px">Expedice</div>
+        <select id="eo-expedice" style="width:100%;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;font-family:'Lato',sans-serif;font-size:13px;background:var(--bg)">
+          <option value="">– nenastaveno –</option>
+          <option value="neexpedovat">⏸ Zatím neexpedovat</option>
+          <option value="pripraveno">✓ Připraveno k expedici</option>
+        </select>
+      </div>
+      <div>
         <div style="font-size:10px;font-weight:900;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin-bottom:5px">Poznámka</div>
         <textarea id="eo-poznamka" rows="2" style="width:100%;padding:10px 12px;border:1.5px solid var(--border);border-radius:8px;font-family:'Lato',sans-serif;font-size:13px;background:var(--bg);resize:vertical"></textarea>
       </div>
@@ -1365,7 +1384,7 @@ function todoRows(list, withCarrier) {
   const dash = '<span style="color:var(--muted)">–</span>';
   return list.map(r => `<tr>
     <td class="mono" style="font-size:11px;white-space:nowrap">${escHtml(r.datum || '')}</td>
-    <td><div class="firm-name">${escHtml(r.firma || '')}</div><div class="firm-city">${escHtml(((r.psc || '') + ' ' + (r.misto || '')).trim())}</div></td>
+    <td><div class="firm-name">${escHtml(r.firma || '')}</div><div class="firm-city">${escHtml(((r.psc || '') + ' ' + (r.misto || '')).trim())}</div>${expediceBadge(r)}</td>
     ${withCarrier ? `<td style="font-size:12px;font-weight:700">${r.dopravce ? escHtml(r.dopravce) : dash}</td>` : ''}
     <td class="todo-note">${r.poznamka ? escHtml(r.poznamka) : dash}</td>
   </tr>`).join('');
@@ -1504,9 +1523,61 @@ function cislaCell(r) {
     : '<span style="color:var(--muted)">–</span>';
 }
 
-// Kdyby v Supabase sloupec cisla_obj ještě nebyl, appka musí ukládat dál (jen bez čísel).
-function isMissingCislaColumn(err) {
-  return /cisla_obj/i.test((err?.message || '') + ' ' + (err?.details || ''));
+// Nepovinné sloupce, které v Supabase nemusí ještě existovat. Appka pak ukládá dál, jen bez nich.
+const OPTIONAL_COLS = { cisla_obj: 'číslo objednávky', expedice: 'stav expedice' };
+
+// run(payload) = jeden insert/update. Při chybě „chybí sloupec X" sloupec vyhodí a zkusí znovu.
+async function saveWithFallback(run, payload) {
+  const dropped = [];
+  for (let i = 0; i <= Object.keys(OPTIONAL_COLS).length; i++) {
+    const { error } = await run(payload);
+    if (!error) return { dropped };
+    const msg = (error.message || '') + ' ' + (error.details || '');
+    const miss = Object.keys(OPTIONAL_COLS).filter(c => c in payload && msg.includes(c));
+    if (!miss.length) return { error, dropped };
+    miss.forEach(c => { delete payload[c]; dropped.push(c); });
+  }
+  return { error: new Error('Uložení se nepodařilo'), dropped };
+}
+
+function droppedNote(dropped) {
+  return dropped.map(c => OPTIONAL_COLS[c]).join(' a ');
+}
+
+// ── EXPEDICE (kolega říká, jestli zásilka může odjet) ──
+function expediceBadge(r) {
+  if (r.expedice === 'neexpedovat') return '<div><span class="exp-badge exp-ne" title="Kolega zatím nepustil k expedici — neexpedovat">⏸ Nejede</span></div>';
+  if (r.expedice === 'pripraveno')  return '<div><span class="exp-badge exp-ano" title="Kolega potvrdil, že je připraveno k expedici">✓ Může jet</span></div>';
+  return '';
+}
+
+function expediceSelect(r) {
+  const v = r.expedice || '';
+  const style = v === 'neexpedovat' ? 'border:1.5px solid #fecaca;background:#fef2f2;color:#dc2626'
+    : v === 'pripraveno' ? 'border:1.5px solid #c2d9bb;background:#eaf3de;color:#3d6b4f'
+    : 'border:1.5px solid var(--border);background:var(--white);color:var(--muted)';
+  return `<select class="exp-select" style="${style}" onchange="setExpedice('${r.id}', this.value)" title="Může zásilka odjet?">
+    ${v ? '' : '<option value="" selected>– expedice –</option>'}
+    <option value="neexpedovat" ${v === 'neexpedovat' ? 'selected' : ''}>⏸ Neexpedovat</option>
+    <option value="pripraveno" ${v === 'pripraveno' ? 'selected' : ''}>✓ K expedici</option>
+  </select>`;
+}
+
+async function setExpedice(id, value) {
+  if (!sbClient) { showToast('Supabase není nakonfigurováno!', 'error'); return; }
+  const row = RAW_DATA.find(r => r.id === id);
+  try {
+    const { error } = await sbClient.from('orders').update({ expedice: value || null }).eq('id', id);
+    if (error) throw error;
+    if (row) row.expedice = value || null;
+    showToast(value === 'pripraveno' ? '✓ Připraveno k expedici' : '⏸ Zatím neexpedovat', 'success');
+  } catch (err) {
+    showToast(/expedice/.test(err.message || '')
+      ? 'Stav expedice se neuložil — v databázi chybí sloupec expedice.'
+      : 'Chyba uložení: ' + err.message, 'error');
+  }
+  renderKolegaList();
+  applyFilters();
 }
 
 // ── SUBMIT ORDER ──
@@ -1539,6 +1610,7 @@ async function submitOrder() {
     dopravce: '', poznamka: s('f-poznamka'),
     dat_nakladky: nakladky,
     cisla_obj: getCisla('f').join(', ') || null,
+    expedice: s('f-expedice') || null,
     stav: 'new'
   };
 
@@ -1547,19 +1619,14 @@ async function submitOrder() {
   document.getElementById('submitTxt').textContent = 'Ukládám...';
 
   try {
-    let bezCisel = false;
-    let { error } = await sbClient.from('orders').insert([newOrder]);
-    if (error && isMissingCislaColumn(error)) {
-      const { cisla_obj, ...payload } = newOrder;
-      ({ error } = await sbClient.from('orders').insert([payload]));
-      bezCisel = !error;
-    }
+    const { error, dropped } = await saveWithFallback(p => sbClient.from('orders').insert([p]), { ...newOrder });
     if (error) throw error;
-    showToast(bezCisel
-      ? 'Objednávka uložena, ale číslo objednávky se neuložilo — v databázi chybí sloupec cisla_obj.'
-      : '✓ Objednávka uložena', bezCisel ? 'info' : 'success');
+    showToast(dropped.length
+      ? `Objednávka uložena, ale bez: ${droppedNote(dropped)} — v databázi chybí sloupec.`
+      : '✓ Objednávka uložena', dropped.length ? 'info' : 'success');
     ['f-firma','f-misto','f-psc','f-poznamka','f-bib20','f-bib5','f-bib3','f-pet2','f-sklo1','f-petP','f-palet','f-nakladky']
       .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    document.getElementById('f-expedice').value = 'neexpedovat';
     renderCislaWidget('f', ['']);
     calcPreview();
     loadOrders();
@@ -1643,6 +1710,7 @@ function openEditOrder(id) {
   document.getElementById('eo-petP').value = r.pet_prazdne || 0;
   document.getElementById('eo-palet').value = r.palet || 0;
   document.getElementById('eo-poznamka').value = r.poznamka || '';
+  document.getElementById('eo-expedice').value = r.expedice || '';
   renderCislaWidget('eo', parseCisla(r.cisla_obj));
   document.getElementById('editOrderModal').style.display = 'flex';
 }
@@ -1674,17 +1742,12 @@ async function saveEditOrder() {
     pet2: v('eo-pet2'), sklo1: v('eo-sklo1'), pet_prazdne: v('eo-petP'),
     dat_nakladky: s('eo-nakladky') || null,
     poznamka: s('eo-poznamka'),
-    cisla_obj: getCisla('eo').join(', ') || null
+    cisla_obj: getCisla('eo').join(', ') || null,
+    expedice: s('eo-expedice') || null
   };
 
   try {
-    let bezCisel = false;
-    let { error } = await sbClient.from('orders').update(updates).eq('id', id);
-    if (error && isMissingCislaColumn(error)) {
-      delete updates.cisla_obj;
-      ({ error } = await sbClient.from('orders').update(updates).eq('id', id));
-      bezCisel = !error;
-    }
+    const { error, dropped } = await saveWithFallback(p => sbClient.from('orders').update(p).eq('id', id), updates);
     if (error) throw error;
     const row = RAW_DATA.find(r => r.id === id);
     if (row) Object.assign(row, updates);
@@ -1692,9 +1755,9 @@ async function saveEditOrder() {
     applyFilters();
     renderKolegaList();
     if (currentRole === 'hana' || currentRole === 'nahled') renderKPIs();
-    showToast(bezCisel
-      ? 'Změny uloženy, ale číslo objednávky ne — v databázi chybí sloupec cisla_obj.'
-      : '✓ Objednávka upravena', bezCisel ? 'info' : 'success');
+    showToast(dropped.length
+      ? `Změny uloženy, ale bez: ${droppedNote(dropped)} — v databázi chybí sloupec.`
+      : '✓ Objednávka upravena', dropped.length ? 'info' : 'success');
   } catch (err) {
     showToast('Chyba uložení: ' + err.message, 'error');
   }
@@ -1831,7 +1894,7 @@ function renderTable() {
       <td class="mono fw tight">${cena}</td>
       <td class="mono tight" style="font-size:11px;color:var(--muted)">${cPal}</td>
       <td>${note}</td>
-      <td>${tag}</td>
+      <td>${tag}${expediceBadge(r)}</td>
       <td>${actionsCell}</td>
     </tr>`;
   }).join('') || `<tr><td colspan="13"><div class="empty-state">🔍 Žádné výsledky</div></td></tr>`;
@@ -1874,7 +1937,7 @@ function renderKolegaList() {
       <td class="mono fw">${r.palet||'–'}</td>
       <td class="mono">${(r.hmotnost||0).toFixed(3)}</td>
       <td style="font-size:11px">${r.poznamka ? `<span class="note-pill" title="${r.poznamka}">${r.poznamka.slice(0,22)}</span>` : '–'}</td>
-      <td>${tag}</td>
+      <td>${tag}${expediceSelect(r)}</td>
       <td>
         <button class="btn-sm" style="border:1.5px solid var(--border2);background:var(--white);color:var(--text2);font-size:11px" onclick="openEditOrder('${r.id}')" title="Upravit objednávku">✏️ Upravit</button>
         ${(() => {
